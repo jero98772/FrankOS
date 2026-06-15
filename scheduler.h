@@ -27,9 +27,6 @@ bool scheduler_kill(u32 pid);
 // Print the process table (for the 'ps' shell command).
 void scheduler_list_processes();
 
-// Return a pointer to the currently running PCB (may be nullptr at very early boot)
-PCB* scheduler_current();
-
 // Register the shell/main-loop context so the scheduler can switch back to it.
 void scheduler_register_shell(CpuContext* ctx);
 
@@ -43,3 +40,7 @@ bool scheduler_set_priority(u32 pid, u32 priority);
 // Called from the timer IRQ handler — decrements sleep_ticks for BLOCKED processes,
 // waking those whose sleep has expired.
 void scheduler_timer_tick();
+
+// Called from handle_trap (timer interrupt path). Preempts the current process
+// if its quantum expired or a higher-priority process is ready.
+void scheduler_check_preempt();

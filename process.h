@@ -7,6 +7,7 @@ enum class ProcessState : u8 {
     RUNNING = 2,
     BLOCKED = 3,
     EXIT    = 4,
+    ZOMBIE  = 5,
 };
 
 constexpr const char* process_state_name(ProcessState s) {
@@ -16,6 +17,7 @@ constexpr const char* process_state_name(ProcessState s) {
         case ProcessState::RUNNING: return "RUNNING";
         case ProcessState::BLOCKED: return "BLOCKED";
         case ProcessState::EXIT:    return "EXIT   ";
+        case ProcessState::ZOMBIE:  return "ZOMBIE ";
         default:                    return "???????";
     }
 }
@@ -40,6 +42,11 @@ struct CpuContext {
     u32 s11;        /* x27 */
 };
 
+/* EEVDF weight: higher priority = higher weight = more CPU share */
+constexpr u32 priority_to_weight(u32 prio) {
+    return prio ? prio : 1;
+}
+
 constexpr u32 PROCESS_STACK_SIZE = 8192;
 constexpr u32 MAX_PROCESSES = 32;
 
@@ -54,6 +61,7 @@ struct PCB {
     u32          time_slice;
     u32          total_ticks;
     u32          priority;     // higher = gets CPU more often (default 10)
+    u32          vruntime;     // virtual runtime for EEVDF (fixed-point)
     u32          sleep_ticks;  // for BLOCKED: how many ticks left to sleep
 };
 

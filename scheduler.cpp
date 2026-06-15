@@ -1,10 +1,11 @@
 #include "scheduler.h"
 #include "interrupt.h"
 #include "memory.h"
+#include "proc.h"
 #include "driver/screen.h"
 
-/* context_switch_asm is defined in start.S */
 extern "C" void context_switch_asm(CpuContext* from, CpuContext* to);
+extern "C" void process_start_trampoline();
 
 static CpuContext* shell_ctx = nullptr;
 static CpuContext internal_sched_ctx = {};
@@ -14,10 +15,19 @@ static PCB* current_process = nullptr;
 static PCB*  all_processes[MAX_PROCESSES];
 static u32   process_count = 0;
 
+static PCB   idle_pcb;
+static u8    idle_stack[8192];
+
 constexpr u32 DEFAULT_QUANTUM = 10;
-constexpr u32 DEFAULT_PRIORITY = 10;
 constexpr u32 MIN_PRIORITY = 1;
 constexpr u32 MAX_PRIORITY = 20;
+constexpr u32 VRUNTIME_BASE = 1024;
+
+static void idle_task() {
+    for (;;) {
+        asm volatile ("wfi");
+    }
+}
 
 static void append_to_queue(PCB* p) {
     p->state = ProcessState::READY;
@@ -51,58 +61,35 @@ static void remove_from_queue(PCB* target) {
     target->next = nullptr;
 }
 
-static void context_switch(CpuContext* from_ctx, PCB* to) {
-    if (from_ctx == &to->context) return;
-
-    to->state = ProcessState::RUNNING;
-    current_process = to;
-
-    context_switch_asm(from_ctx, &to->context);
-}
-
 static PCB* pick_next() {
     if (!run_queue_head) return nullptr;
 
-    /* First pass: find the highest priority among READY processes */
-    u32 best_priority = 0;
+    /* EEVDF: pick READY process with smallest vruntime */
+    PCB* best = nullptr;
     PCB* p = run_queue_head;
     do {
-        if (p->state == ProcessState::READY && p->priority > best_priority)
-            best_priority = p->priority;
+        if (p->state == ProcessState::READY && p->priority > 0) {
+            if (!best || p->vruntime < best->vruntime)
+                best = p;
+        }
         p = p->next;
     } while (p != run_queue_head);
 
-    if (best_priority == 0) return nullptr;
+    /* Fall back to idle if nothing else is READY */
+    if (!best && idle_pcb.state == ProcessState::READY)
+        return &idle_pcb;
 
-    /* Second pass: round-robin within that priority, starting after current */
-    PCB* start = current_process ? current_process->next : run_queue_head;
-    if (!start) start = run_queue_head;
-
-    p = start;
-    do {
-        if (p->state == ProcessState::READY
-            && p->priority == best_priority
-            && p != current_process)
-            return p;
-        p = p->next;
-    } while (p != start);
-
-    /* Only the current process has this priority — return it if still READY */
-    if (current_process
-        && current_process->state == ProcessState::READY
-        && current_process->priority == best_priority)
-        return current_process;
-
-    return nullptr;
+    return best;
 }
 
 static void timer_irq_handler(u32) {
     ++g_tick_count;
-
     if (current_process) {
         ++current_process->total_ticks;
         if (current_process->time_slice > 0)
             --current_process->time_slice;
+        /* EEVDF: accumulate virtual runtime for current process */
+        current_process->vruntime += VRUNTIME_BASE / priority_to_weight(current_process->priority);
     }
 }
 
@@ -110,6 +97,26 @@ void scheduler_init() {
     process_count = 0;
     run_queue_head = nullptr;
     current_process = nullptr;
+
+    /* Create idle process (priority 0 — always lowest) */
+    memset(&idle_pcb, 0, sizeof(PCB));
+    idle_pcb.pid = 0;
+    for (int i = 0; i < 4; ++i) idle_pcb.name[i] = "idle"[i];
+    idle_pcb.state = ProcessState::NEW;
+    idle_pcb.stack = idle_stack;
+    idle_pcb.stack_size = sizeof(idle_stack);
+    idle_pcb.priority = 0;
+    idle_pcb.time_slice = 1;
+
+    u32 sp = (u32)(idle_stack + sizeof(idle_stack));
+    sp -= 4; *((u32*)sp) = (u32)process_exit;
+    sp -= 4; *((u32*)sp) = (u32)idle_task;
+    memset(&idle_pcb.context, 0, sizeof(CpuContext));
+    idle_pcb.context.ra = (u32)process_start_trampoline;
+    idle_pcb.context.sp = sp;
+    register u32 current_gp asm("gp");
+    idle_pcb.context.gp = current_gp;
+    append_to_queue(&idle_pcb);
 
     irq_register_handler(0, timer_irq_handler);
 }
@@ -119,6 +126,7 @@ void scheduler_add_process(PCB* pcb) {
     if (process_count < MAX_PROCESSES)
         all_processes[process_count++] = pcb;
     append_to_queue(pcb);
+    proc_create_entry(pcb);
 }
 
 void scheduler_register_shell(CpuContext* ctx) {
@@ -126,13 +134,52 @@ void scheduler_register_shell(CpuContext* ctx) {
 }
 
 void scheduler_timer_tick() {
-    /* Called from timer IRQ handler — wake up sleeping processes */
     for (u32 i = 0; i < process_count; ++i) {
         PCB* p = all_processes[i];
         if (p->state == ProcessState::BLOCKED && p->sleep_ticks > 0) {
             if (--p->sleep_ticks == 0)
                 p->state = ProcessState::READY;
         }
+    }
+}
+
+/* Called from handle_trap after timer interrupt processing.
+   Preempts the current process when its quantum expires or when a
+   higher-priority process becomes ready. */
+void scheduler_check_preempt() {
+    if (current_process == &idle_pcb) {
+        PCB* next = pick_next();
+        if (next && next != &idle_pcb) {
+            next->state = ProcessState::RUNNING;
+            PCB* old = current_process;
+            current_process = next;
+            context_switch_asm(&old->context, &next->context);
+        }
+        return;
+    }
+
+    if (!current_process) return;
+
+    bool should_preempt = (current_process->time_slice == 0);
+    if (!should_preempt) {
+        PCB* hp = pick_next();
+        if (hp && hp != current_process && hp != &idle_pcb
+            && hp->priority > current_process->priority)
+            should_preempt = true;
+    }
+    if (!should_preempt) return;
+
+    current_process->time_slice = DEFAULT_QUANTUM;
+    current_process->state = ProcessState::READY;
+
+    PCB* next = pick_next();
+    if (next && next != current_process) {
+        next->state = ProcessState::RUNNING;
+        PCB* old = current_process;
+        current_process = next;
+        context_switch_asm(&old->context, &next->context);
+    } else {
+        current_process->state = ProcessState::RUNNING;
     }
 }
 
@@ -151,71 +198,64 @@ void scheduler_tick() {
         }
     }
 
-    /* Preempt current process if its quantum expired or a higher-priority process is ready */
-    if (current_process) {
-        PCB* hp = pick_next();
-        bool should_preempt = (current_process->time_slice == 0);
-        if (!should_preempt && hp && hp->priority > current_process->priority)
-            should_preempt = true;
-
-        if (should_preempt) {
-            current_process->time_slice = DEFAULT_QUANTUM;
-            current_process->state = ProcessState::READY;
-            PCB* next = hp ? hp : pick_next();
-            if (next) {
-                context_switch(&current_process->context, next);
-            }
-        }
-    }
-
-    /* No process running — pick one if available */
-    if (!current_process) {
+    /* If nothing is running, start a READY user process (priority > 0).
+       The main loop IS our idle — never context-switch to idle here or
+       the shell (keyboard poll) never runs again. */
+    if (!current_process || current_process == &idle_pcb) {
         PCB* next = pick_next();
-        if (next) {
+        if (next && next->priority > 0 && next != current_process) {
             CpuContext* save_ctx = shell_ctx ? shell_ctx : &internal_sched_ctx;
-            context_switch(save_ctx, next);
-            current_process = nullptr;
+            next->state = ProcessState::RUNNING;
+            PCB* old = current_process;
+            current_process = next;
+            context_switch_asm(save_ctx, &next->context);
+            if (!old) current_process = nullptr;
         }
     }
 }
 
-static u32 yield_counter = 0;
-
 void scheduler_yield() {
-    if (!current_process) return;
-    current_process->time_slice = DEFAULT_QUANTUM;
-
-    /* Periodically return to shell so keyboard_poll() gets a chance to run */
-    if (++yield_counter % 5 == 0 && shell_ctx) {
-        current_process->state = ProcessState::READY;
-        context_switch_asm(&current_process->context, shell_ctx);
-        current_process->state = ProcessState::RUNNING;
+    if (!current_process || current_process == &idle_pcb)
         return;
-    }
+
+    current_process->time_slice = DEFAULT_QUANTUM;
+    current_process->state = ProcessState::READY;
 
     PCB* to = pick_next();
-    if (to && to != current_process) {
-        current_process->state = ProcessState::READY;
-        context_switch(&current_process->context, to);
-        current_process->state = ProcessState::RUNNING;
+    if (to && to != &idle_pcb && to != current_process) {
+        to->state = ProcessState::RUNNING;
+        PCB* old = current_process;
+        current_process = to;
+        context_switch_asm(&old->context, &to->context);
     } else if (shell_ctx) {
-        current_process->state = ProcessState::READY;
-        context_switch_asm(&current_process->context, shell_ctx);
+        PCB* old = current_process;
+        current_process = nullptr;
+        context_switch_asm(&old->context, shell_ctx);
+    } else {
+        current_process->state = ProcessState::RUNNING;
     }
 }
 
 void scheduler_sleep(u32 ticks) {
-    if (!current_process) return;
+    if (!current_process || current_process == &idle_pcb)
+        return;
+
     current_process->state = ProcessState::BLOCKED;
     current_process->sleep_ticks = ticks;
     current_process->time_slice = DEFAULT_QUANTUM;
 
     PCB* to = pick_next();
-    if (to && to != current_process) {
-        context_switch(&current_process->context, to);
-        current_process->state = ProcessState::RUNNING;
+    if (to && to != &idle_pcb && to != current_process) {
+        to->state = ProcessState::RUNNING;
+        PCB* old = current_process;
+        current_process = to;
+        context_switch_asm(&old->context, &to->context);
     } else if (shell_ctx) {
-        context_switch_asm(&current_process->context, shell_ctx);
+        PCB* old = current_process;
+        current_process = nullptr;
+        context_switch_asm(&old->context, shell_ctx);
+    } else {
+        kernel_panic("scheduler_sleep: no next process and no shell_ctx");
     }
 }
 
@@ -232,21 +272,34 @@ bool scheduler_set_priority(u32 pid, u32 priority) {
 }
 
 void scheduler_exit_current() {
-    if (!current_process) return;
-    current_process->state = ProcessState::EXIT;
-    current_process->time_slice = DEFAULT_QUANTUM;
+    if (!current_process || current_process == &idle_pcb)
+        return;
+
+    ProcessState old_state = current_process->state;
+    current_process->state = ProcessState::ZOMBIE;
+    remove_from_queue(current_process);
+    proc_update_state(current_process, old_state);
 
     PCB* next = pick_next();
-    if (next) {
-        context_switch(&current_process->context, next);
+    if (next && next != &idle_pcb) {
+        next->state = ProcessState::RUNNING;
+        PCB* dead = current_process;
+        current_process = next;
+        context_switch_asm(&dead->context, &next->context);
     } else if (shell_ctx) {
-        context_switch_asm(&current_process->context, shell_ctx);
+        PCB* dead = current_process;
+        current_process = nullptr;
+        context_switch_asm(&dead->context, shell_ctx);
+    } else {
+        kernel_panic("scheduler_exit_current: no next process and no shell_ctx");
     }
 }
 
 bool scheduler_kill(u32 pid) {
     for (u32 i = 0; i < process_count; ++i) {
         if (all_processes[i]->pid == pid) {
+            proc_remove_entry(all_processes[i]);
+            remove_from_queue(all_processes[i]);
             all_processes[i]->state = ProcessState::EXIT;
             return true;
         }
@@ -263,6 +316,4 @@ void scheduler_list_processes() {
         screen_puts("  (no user processes)\n");
 }
 
-PCB* scheduler_current() {
-    return current_process;
-}
+

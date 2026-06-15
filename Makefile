@@ -20,6 +20,7 @@ CPP_SRCS := kernel.cpp      \
             interrupt.cpp    \
             scheduler.cpp    \
             process.cpp      \
+            proc.cpp         \
             filesystem.cpp   \
             pci.cpp          \
             driver/screen.cpp \

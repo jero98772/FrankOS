@@ -51,8 +51,6 @@ void fb_init(u32 bar0) {
         p[i] = 0;
 }
 
-bool fb_is_active() { return active; }
-
 void fb_clear() {
     if (!active) return;
     u32* p = (u32*)fb;
@@ -96,6 +94,4 @@ void fb_putc(char c) {
     if (cur_row >= FB_ROWS) fb_scroll();
 }
 
-void fb_puts(const char* s) {
-    while (*s) fb_putc(*s++);
-}
+

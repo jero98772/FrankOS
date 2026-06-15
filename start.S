@@ -30,8 +30,8 @@ _start:
     la   t0, trap_vector
     csrw mtvec, t0
 
-    /* Enable machine timer interrupts (MTIE bit 7) */
-    li   t0, 0x80
+    /* Enable machine interrupts: timer (bit 7) + external (bit 11) */
+    li   t0, 0x880
     csrw mie, t0
 
     /* Set initial mtimecmp for first timer interrupt */
@@ -153,6 +153,12 @@ context_switch_asm:
     lw   s9, 52(a1)
     lw   s10, 56(a1)
     lw   s11, 60(a1)
+
+    /* Enable machine interrupts (MIE bit in mstatus) so the target
+       process receives timer interrupts even when switched to from
+       the trap handler (where MIE is automatically cleared). */
+    li   t0, 8
+    csrrs x0, mstatus, t0
 
     ret    /* Jump to restored ra */
 

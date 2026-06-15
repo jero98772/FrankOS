@@ -29,6 +29,7 @@ PCB* process_create(const char* name, void (*entry_fn)()) {
     pcb->total_ticks = 0;
     pcb->priority    = 10;
     pcb->sleep_ticks = 0;
+    pcb->vruntime = 0;
 
     int i = 0;
     while (name[i] && i < 31) { pcb->name[i] = name[i]; ++i; }

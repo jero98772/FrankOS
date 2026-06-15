@@ -7,11 +7,7 @@ constexpr u32  UART_BASE   = 0x10000000;
 
 /* Register offsets (byte-aligned) */
 constexpr u32  UART_THR    = 0x00;
-constexpr u32  UART_LSR    = 0x05;
 constexpr u32  UART_FCR    = 0x02;
-
-/* LSR bit masks */
-constexpr u8   LSR_THRE    = (1 << 5);
 
 static u32 cursor_col = 0;
 static u32 cursor_row = 0;

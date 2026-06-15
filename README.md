@@ -1,7 +1,7 @@
-# MyOS — Educational Operating System
+# MyOS — RISC-V Educational Operating System
 
-A complete bare-metal OS written in C++ (with minimal assembly) that boots in QEMU and demonstrates:
-bootloader → memory manager → interrupts → keyboard driver → scheduler → processes → filesystem.
+A bare-metal RISC-V (RV32IM) kernel that boots in QEMU and demonstrates:
+bootloader → memory manager → interrupts → keyboard/screen I/O → scheduler → processes → FAT32 filesystem.
 
 ---
 
@@ -9,22 +9,26 @@ bootloader → memory manager → interrupts → keyboard driver → scheduler �
 
 ```
 myos/
-├── boot.asm          Assembly bootloader (disk-boot path)
-├── multiboot.asm     Multiboot header + entry point (QEMU -kernel path)
-├── linker.ld         Linker script: places kernel at 1 MB physical
+├── start.S           RISC-V assembly entry: BSS zero, trap vector, context-switch, trampoline
+├── linker.ld         Linker script: places kernel at 0x80000000 (QEMU virt DRAM)
 ├── Makefile
 │
-├── kernel.h          Shared types, constants, port I/O helpers
-├── kernel.cpp        kernel_main(), panic(), interactive shell
-├── memory.h / .cpp   First-fit free-list heap allocator
-├── interrupt.h / .cpp IDT, 8259 PIC remapping, IRQ dispatch
-├── scheduler.h / .cpp Round-robin preemptive scheduler
-├── process.h / .cpp  PCB creation, context setup, process_exit
-├── filesystem.h/.cpp  In-memory inode filesystem
+├── kernel.h          Shared types, constants, MMIO/CSR helpers
+├── kernel.cpp        kernel_main(), panic(), shell command implementations
+├── memory.h / .cpp   First-fit free-list heap allocator (kmalloc/kfree)
+├── interrupt.h / .cpp CLINT timer interrupt + trap handler
+├── scheduler.h / .cpp Priority-based round-robin scheduler (sleep, nice)
+├── process.h / .cpp  PCB creation, RISC-V context setup, process_exit
+├── filesystem.h / .cpp FAT32 VFS layer (read/write/mkdir/ls/cd)
+├── pci.h / .cpp      PCI ECAM config space access (QEMU virt at 0x30000000)
 │
 └── driver/
-    ├── screen.h / .cpp  VGA 80×25 text-mode driver
-    └── keyboard.h / .cpp PS/2 keyboard driver (US QWERTY)
+    ├── screen.h / .cpp    NS16550A UART + ANSI escape sequences + framebuffer fallback
+    ├── keyboard.h / .cpp  Serial input via UART (polling)
+    ├── framebuffer.h/.cpp 640×480×32 PCI framebuffer with 8×8 font
+    ├── block.h / .cpp     virtio-blk MMIO driver
+    ├── fat32.h / .cpp     FAT32 filesystem driver (cluster chain, directory entries)
+    └── font.h             8×8 bitmap font data (ASCII 32-126)
 ```
 
 ---
@@ -35,19 +39,17 @@ myos/
 
 ```bash
 sudo apt update
-sudo apt install nasm qemu-system-x86 build-essential bison flex \
-                 libgmp-dev libmpc-dev libmpfr-dev texinfo wget
+sudo apt install qemu-system-riscv32 build-essential
 ```
 
-### Build the i686-elf cross-compiler
+### Build the riscv64-unknown-elf cross-compiler
 
-You need a cross-compiler that targets bare i686 (no OS).  The OSDev wiki
-script below downloads, configures, and installs binutils + GCC.
-This takes 10–20 minutes.
+You need a bare-metal RISC-V GCC toolchain.  The OSDev-style script below
+downloads, configures, and installs binutils + GCC.  This takes 10–20 minutes.
 
 ```bash
 export PREFIX="$HOME/opt/cross"
-export TARGET=i686-elf
+export TARGET=riscv64-unknown-elf
 export PATH="$PREFIX/bin:$PATH"
 mkdir -p $PREFIX
 
@@ -80,9 +82,8 @@ source ~/.bashrc
 
 Verify:
 ```bash
-i686-elf-gcc --version   # should print: i686-elf-gcc (GCC) 13.2.0 ...
-nasm --version
-qemu-system-i386 --version
+riscv64-unknown-elf-gcc --version   # should print: riscv64-unknown-elf-gcc (GCC) 13.2.0 ...
+qemu-system-riscv32 --version
 ```
 
 ---
@@ -96,56 +97,55 @@ make
 
 Expected output:
 ```
-[ASM] multiboot.asm
+[AS]  start.S
 [CXX] kernel.cpp
 [CXX] memory.cpp
 [CXX] interrupt.cpp
 [CXX] scheduler.cpp
 [CXX] process.cpp
 [CXX] filesystem.cpp
+[CXX] pci.cpp
 [CXX] driver/screen.cpp
 [CXX] driver/keyboard.cpp
+[CXX] driver/framebuffer.cpp
+[CXX] driver/block.cpp
+[CXX] driver/fat32.cpp
 [LD]  myos.bin
 
 Build successful: myos.bin
+Run with:  make run       (serial console)
+           make run-gui   (graphical window)
 ```
 
 ---
 
 ## Step 3 — Run
 
-### Option A: VGA window (recommended for first run)
-
-```bash
-make run-gui
-```
-
-A QEMU window opens showing the 80×25 VGA text screen.  You can type
-commands with the keyboard.  Press **Ctrl+C** in the terminal to quit.
-
-### Option B: Headless (serial output to terminal)
+### Option A: Serial console (recommended)
 
 ```bash
 make run
 ```
 
-VGA output goes to the QEMU window (hidden in this mode — use run-gui).
-Press **Ctrl+A** then **X** to quit.
+QEMU outputs the serial console (UART at 0x10000000) directly to your
+terminal.  Press **Ctrl+A** then **X** to quit.
 
-### Option C: Debug with GDB
+### Option B: Graphical window with VGA + serial
 
-Terminal 1:
 ```bash
-make debug
+make run-gui
 ```
 
-Terminal 2:
+Opens a QEMU window with a 640×480 framebuffer.  Serial output is also
+displayed in your terminal.
+
+### Option C: Headless (fresh disk, no block device)
+
 ```bash
-gdb myos.bin
-(gdb) target remote :1234
-(gdb) break kernel_main
-(gdb) continue
+make run-fresh
 ```
+
+Boots without a disk image — the filesystem will report "no block device".
 
 ---
 
@@ -154,13 +154,13 @@ gdb myos.bin
 Once the OS boots you'll see:
 ```
 ===========================================
-     MyOS — Educational Kernel v1.0
+     MyOS — RISC-V Kernel v1.0
 ===========================================
 [INIT] Memory manager... OK
-[INIT] Interrupts (IDT/PIC)... OK
+[INIT] Interrupts (CLINT)... OK
 [INIT] Keyboard driver... OK
 [INIT] Scheduler... OK
-[INIT] Filesystem... OK
+[INIT] Filesystem... FAT32 ready
 
 Boot complete. Type 'help' for commands.
 
@@ -169,29 +169,33 @@ myos>
 
 ### Available commands
 
-| Command       | What it does                                      |
-|---------------|---------------------------------------------------|
-| `help`        | List all commands                                 |
-| `clear`       | Clear the screen                                  |
-| `meminfo`     | Show heap usage (total / used / free bytes)       |
-| `ps`          | List all processes with state and tick count      |
-| `spawn`       | Create a new demo process                         |
-| `kill <pid>`  | Terminate a process by PID                        |
-| `yield`       | Yield the CPU to the next scheduled process       |
-| `ls`          | List root filesystem directory                    |
-| `cat <file>`  | Print a file's contents (e.g. `cat /readme.txt`)  |
-| `write <file>`| Write "Hello from MyOS!" to a file                |
-| `mkdir <dir>` | Create a directory                                |
-| `tick`        | Show the number of timer interrupts since boot    |
+| Command            | What it does                                          |
+|--------------------|-------------------------------------------------------|
+| `help`             | List all commands                                     |
+| `clear`            | Clear the screen (ANSI + framebuffer)                 |
+| `meminfo`          | Show heap usage (total / used / free bytes)           |
+| `ps`               | List all processes (PID, state, priority, ticks, name)|
+| `spawn [type]`     | Spawn a demo process (counter, beacon, sleeper, all)  |
+| `kill <pid>`       | Terminate a process by PID                            |
+| `nice <pid> <pri>` | Set process priority (1–20)                           |
+| `yield`            | Yield the CPU to the next scheduled process           |
+| `cd [dir]`         | Change current directory (default: /)                 |
+| `ls [dir]`         | List directory contents (default: .)                  |
+| `cat <file>`       | Print a file's contents                               |
+| `edit <file>`      | Simple line editor (Ctrl+S save, Ctrl+Q cancel)       |
+| `write <file>`     | Write "Hello from MyOS kernel!" to a file             |
+| `mkdir <dir>`      | Create a directory                                    |
+| `poweroff`         | Shut down the system                                  |
+| `tick`             | Show the number of timer interrupts since boot        |
 
 ### Example session
 
 ```
 myos> meminfo
-Heap start : 0x200000
-Total bytes: 2097152
+Heap start : 0x80200000
+Total bytes: 6291456
 Used  bytes: 640
-Free  bytes: 2096512
+Free  bytes: 6290816
 Num blocks : 3
 
 myos> ls
@@ -205,28 +209,43 @@ myos> cat /readme.txt
 Welcome to MyOS!
 ...
 
-myos> spawn
-Spawned process 'demo_1' with PID 2
+myos> spawn all
+Spawned 'counter' PID 2 pri 10
+Spawned 'beacon' PID 3 pri 12
+Spawned 'sleeper' PID 4 pri 8
+[sleeper 0: Zzz... ]
+[counter: 0]
+B.[counter: 1]
+[sleeper 0: awake!]
+...
 
 myos> ps
- PID  STATE    TICKS   NAME
-----  -------  ------  ----
-   2  READY    0tk     demo_1
+ PID  STATE    PRI  TICKS   NAME
+----  -------  ---  ------  ----
+   2  READY     10      13  counter
+   3  READY     12      12  beacon
+   4  BLOCKED    8       2  sleeper
 
-myos> yield
-Yielding...
-Back in shell.
+myos> nice 2 15
+PID 2 priority set to 15
 
-myos> ps
- PID  STATE    TICKS   NAME
-----  -------  ------  ----
-   2  EXIT     5tk     demo_1
+myos> kill 2
+Killed PID 2
+
+myos> cd /etc
+/etc
+
+myos> mkdir /docs
+Directory created.
 
 myos> write /hello.txt
 Wrote 24 bytes
 
 myos> cat /hello.txt
 Hello from MyOS kernel!
+
+myos> poweroff
+Powering off...
 ```
 
 ---
@@ -234,70 +253,112 @@ Hello from MyOS kernel!
 ## Architecture overview
 
 ```
-                    ┌─────────────────────────────────┐
-                    │         kernel_main()            │
-                    │  init order: screen→mem→irq      │
-                    │            →kbd→sched→fs         │
-                    └─────────┬───────────────┬────────┘
-                              │               │
-               ┌──────────────▼──┐       ┌───▼──────────────┐
-               │  Interrupt sub. │       │  Memory manager  │
-               │  IDT 256 gates  │       │  Free-list heap  │
-               │  PIC remapping  │       │  kmalloc/kfree   │
-               └───┬─────────────┘       └──────────────────┘
-                   │
-          ┌────────┴──────────┐
-          │                   │
-    ┌─────▼─────┐       ┌─────▼────────┐
-    │ Timer IRQ │       │ Keyboard IRQ │
-    │  (IRQ 0)  │       │   (IRQ 1)    │
-    └─────┬─────┘       └─────┬────────┘
-          │                   │
-    ┌─────▼──────────┐  ┌─────▼──────────┐
-    │   Scheduler    │  │ Keyboard driver│
-    │  Round-robin   │  │ Scancode→ASCII │
-    │  PCB + queues  │  └────────────────┘
-    └─────┬──────────┘
-          │
-    ┌─────▼──────────┐
-    │    Processes   │
-    │  PCB / context │
-    │  NEW→READY     │
-    │  →RUNNING      │
-    │  →BLOCKED/EXIT │
-    └────────────────┘
+                    ┌──────────────────────────────────┐
+                    │         kernel_main()             │
+                    │  init order: screen→mem→irq       │
+                    │            →kbd→sched→fs          │
+                    └────────┬──────────────┬───────────┘
+                             │              │
+              ┌──────────────▼──┐       ┌───▼───────────────┐
+              │  Machine trap   │       │  Memory manager   │
+              │  handler        │       │  Free-list heap   │
+              │  (CLINT timer)  │       │  kmalloc/kfree    │
+              └───┬─────────────┘       └───────────────────┘
+                  │
+         ┌────────┴──────────┐
+         │                   │
+   ┌─────▼─────┐       ┌─────▼────────┐
+   │ Timer IRQ │       │ Keyboard IRQ │
+   │ (mtime)   │       │ (UART poll)  │
+   └─────┬─────┘       └──────────────┘
+         │
+   ┌─────▼──────────┐
+   │   Scheduler    │
+   │ Priority RR    │
+   │ sleep / nice   │
+   │ Shell context  │
+   └─────┬──────────┘
+         │
+   ┌─────▼──────────┐
+   │   Processes    │
+   │ PCB / context  │
+   │ RISC-V regs    │
+   │ NEW→READY      │
+   │ →RUNNING       │
+   │ →BLOCKED/EXIT  │
+   └────────────────┘
+
+      ┌────────────────────┐
+      │   FAT32 on virtio  │
+      │   Block driver     │
+      │   PCI ECAM config  │
+      └────────────────────┘
 ```
 
 ---
 
-## Connection to the From-Blinker-to-RISC-V tutorial
+## Internal details
 
-This OS mirrors the same "one concept at a time" progression:
+### Boot sequence (`start.S`)
 
-| Tutorial step | OS equivalent                                  |
-|---------------|------------------------------------------------|
-| Step 1 blinky | `screen_putc` writing to VGA buffer directly   |
-| Step 3 ROM    | Filesystem inode table (data loaded at init)   |
-| Step 4 decode | IDT entry decode in `interrupt.cpp`            |
-| Step 5 state  | Scheduler state machine (FETCH/EXECUTE analog) |
-| Step 6 ALU    | Memory manager arithmetic in `memory.cpp`      |
-| Step 8 jumps  | `context_switch` (EIP manipulation)            |
-| Step 11 mem   | Separate Memory module → `memory.cpp`          |
-| Step 16 store | `fs_write` storing data into inode data[]      |
-| Step 17 MMIO  | VGA framebuffer at 0xB8000 (memory-mapped I/O) |
+1. Write `.` to UART (early signal)
+2. Zero `.bss` and `.sbss` sections
+3. Set stack pointer (16 KB in BSS)
+4. Set global pointer (`__global_pointer$`)
+5. Set `mtvec` to `trap_vector` (machine-mode trap handler)
+6. Enable machine timer interrupts (`mie.MTIE`)
+7. Call `kernel_main()`
+
+### Trap handling
+
+All traps enter `trap_vector` in assembly, which saves caller-saved
+registers (ra, t0–t6, a0–a7) and `mepc` on the stack, calls the C
+handler `handle_trap()`, restores registers, and `mret`s.
+
+### Context switching
+
+`context_switch_asm(a0=from, a1=to)` saves/restores callee-saved
+registers (ra, sp, gp, tp, s0–s11) — 64 bytes per context.  When a
+process runs for the first time, `ra` points to
+`process_start_trampoline`, which pops the entry function, calls it,
+and on return jumps to `process_exit`.
+
+### Scheduler
+
+Priority-based round-robin with a configurable quantum (10 ticks).
+The scheduler picks the highest-priority READY process first; among
+equal priorities it round-robins.  The `sleep` system call blocks a
+process for a given number of timer ticks.  The shell runs in its own
+context (`scheduler_register_shell`) so it can be preempted like any
+other process.
+
+### FAT32
+
+The disk is a FAT32 partition on a virtio-blk device.  The driver parses
+the MBR, VBR (BPB), and walks cluster chains.  It supports read, write,
+mkdir, and delete via the standard 8.3 short-name convention.
+
+### Display
+
+Primary output is via the NS16550A UART at 0x10000000 using ANSI escape
+codes for colors and cursor control.  If a PCI display device is found
+(VGA-compatible, class 0x03), a 640×480×32 framebuffer is initialised
+as a secondary display.
 
 ---
 
 ## Troubleshooting
 
-**`i686-elf-gcc: command not found`**
+**`riscv64-unknown-elf-gcc: command not found`**
 Add `$HOME/opt/cross/bin` to your PATH and retry.
 
 **QEMU window is blank / crashes immediately**
-Run `make debug` and attach GDB to see where it faults.
+Make sure you're using `qemu-system-riscv32` (not `qemu-system-i386`).
 
-**`make` fails with undefined reference**
-Make sure you're using `i686-elf-g++` not the host `g++`.  Check `$(CROSS)` in the Makefile.
+**`make` fails**  Check that `$(CROSS)` in the Makefile resolves to
+`riscv64-unknown-elf-` and that the tools are installed.
 
-**Keyboard not working in QEMU**
-Click inside the QEMU window to capture input (or use `-grab-input auto`).
+**Keyboard not working**  The keyboard reads from the UART serial port.
+In `-nographic` mode, your terminal input is fed directly to the UART.
+In GUI mode, click the QEMU window and type — serial input is still
+routed through the terminal.

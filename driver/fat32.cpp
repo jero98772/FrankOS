@@ -227,17 +227,6 @@ int fat32_write_file(u32 dc, const char* name, const u8* buf, u32 size) {
     return block_write_sector(lba, sector_buf);
 }
 
-int fat32_delete_file(u32 dc, const char* name) {
-    u32 lba, off;
-    if (find_in_dir(dc, name, &lba, &off, false)) return -1;
-    if (block_read_sector(lba, sector_buf)) return -1;
-    DirEntry* e = (DirEntry*)(sector_buf + off);
-    u32 c = ((u32)e->clus_hi << 16) | e->clus_lo;
-    if (c) free_chain(c);
-    e->name[0] = 0xE5;
-    return block_write_sector(lba, sector_buf);
-}
-
 void fat32_list(u32 dc) {
     screen_puts("Type  Name\n"); screen_puts("----  ----\n");
     u32 c = resolve(dc);
@@ -307,4 +296,51 @@ int fat32_mkdir(u32 dc, const char* name) {
     if (block_read_sector(lba, sector_buf)) return -1;
     for (u32 j = 0; j < sizeof(DirEntry); ++j) ((u8*)(sector_buf + off))[j] = ((u8*)&e)[j];
     return block_write_sector(lba, sector_buf);
+}
+
+int fat32_delete(u32 dc, const char* name) {
+    u32 lba, off;
+    if (find_in_dir(dc, name, &lba, &off, false)) return -1;
+    if (block_read_sector(lba, sector_buf)) return -1;
+    DirEntry* e = (DirEntry*)(sector_buf + off);
+    u32 cluster = ((u32)e->clus_hi << 16) | e->clus_lo;
+    if (cluster) free_chain(cluster);
+    e->name[0] = 0xE5;
+    return block_write_sector(lba, sector_buf);
+}
+
+int fat32_read_dir(u32 dc, fat32_dir_callback cb, void* user) {
+    if (!cb) return -1;
+    u32 c = resolve(dc);
+    while (c >= 2 && c < FAT32_EOF) {
+        u32 base = clus2lba(c);
+        for (u32 s = 0; s < fs.sectors_per_cluster; ++s) {
+            if (block_read_sector(base + s, sector_buf)) return -1;
+            for (u32 i = 0; i < fs.bytes_per_sector; i += 32) {
+                DirEntry* de = (DirEntry*)(sector_buf + i);
+                if (de->name[0] == 0) return 0;
+                if (de->name[0] == 0xE5) continue;
+                if (de->attr == 0x0F) continue;
+
+                FAT32DirEntry e;
+                int pi = 0;
+                for (int j = 0; j < 8 && de->name[j] != ' '; ++j)
+                    e.name[pi++] = (de->name[j]>='A'&&de->name[j]<='Z') ? de->name[j]+32 : de->name[j];
+                if (de->name[8] != ' ') {
+                    e.name[pi++] = '.';
+                    for (int j = 8; j < 11 && de->name[j] != ' '; ++j)
+                        e.name[pi++] = (de->name[j]>='A'&&de->name[j]<='Z') ? de->name[j]+32 : de->name[j];
+                }
+                e.name[pi] = 0;
+                e.attr    = de->attr;
+                e.size    = de->size;
+                e.cluster = ((u32)de->clus_hi << 16) | de->clus_lo;
+
+                int r = cb(&e, user);
+                if (r != 0) return r;
+            }
+        }
+        c = get_fat(c);
+    }
+    return 0;
 }
