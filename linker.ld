@@ -1,26 +1,11 @@
-/* =============================================================================
-   linker.ld — MyOS Kernel Linker Script
-   =============================================================================
-   Kernel physical load address: 0x100000 (1 MB).
-   QEMU's -kernel flag (Multiboot) maps the first PT_LOAD segment to this
-   address.  The Multiboot header sits at the very beginning of .text, so
-   QEMU finds it at offset 0 within the first 8 KB — satisfying the spec.
-
-   Section order:
-     .text   — code  (multiboot_header + _start come first via multiboot.o)
-     .rodata — read-only data (string literals)
-     .data   — initialised globals/statics
-     .bss    — uninitialised globals (zero-filled by _start)
-   ============================================================================= */
-
+OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
 SECTIONS {
-    . = 0x00100000;         /* 1 MB physical load address */
+    . = 0x80000000;
 
     .text ALIGN(4096) : {
-        /* multiboot.o must come first so the magic header is at 0x100000 */
-        build/multiboot.o(.text)
+        *(.text.init)
         *(.text)
         *(.text.*)
     }
@@ -33,6 +18,8 @@ SECTIONS {
     .data ALIGN(4096) : {
         *(.data)
         *(.data.*)
+        *(.sdata)
+        *(.sdata.*)
     }
 
     .bss ALIGN(4096) : {
@@ -40,8 +27,19 @@ SECTIONS {
         *(.bss)
         *(.bss.*)
         *(COMMON)
+        . = ALIGN(4);
         __bss_end = .;
     }
+
+    .sbss ALIGN(4) : {
+        __sbss_start = .;
+        *(.sbss)
+        *(.sbss.*)
+        . = ALIGN(4);
+        __sbss_end = .;
+    }
+
+    __global_pointer$ = __bss_start + 0x800;
 
     /DISCARD/ : {
         *(.eh_frame)

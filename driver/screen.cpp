@@ -1,127 +1,151 @@
-// =============================================================================
-// driver/screen.cpp — VGA 80×25 Text-Mode Driver
-// =============================================================================
-// The VGA hardware text buffer is a 2-byte-per-cell array at 0xB8000.
-// We maintain a software cursor (col, row) and scroll the buffer upward
-// when we reach the bottom row.
-//
-// The VGA CRTC (Cathode Ray Tube Controller) is programmed via port I/O to
-// move the blinking hardware cursor to match the software position.
-// =============================================================================
-
 #include "screen.h"
+#include "framebuffer.h"
+#include "../pci.h"
 
-// ─── Constants ────────────────────────────────────────────────────────────────
-constexpr u32  VGA_WIDTH    = 80;
-constexpr u32  VGA_HEIGHT   = 25;
-constexpr u32  VGA_BUFFER   = 0xB8000;  // Physical address of VGA text buffer
+/* NS16550A UART on QEMU virt at 0x10000000 */
+constexpr u32  UART_BASE   = 0x10000000;
 
-// VGA CRTC index/data ports (for hardware cursor control)
-constexpr u16  VGA_CRTC_INDEX = 0x3D4;
-constexpr u16  VGA_CRTC_DATA  = 0x3D5;
-constexpr u8   CRTC_CURSOR_HI = 0x0E;
-constexpr u8   CRTC_CURSOR_LO = 0x0F;
+/* Register offsets (byte-aligned) */
+constexpr u32  UART_THR    = 0x00;
+constexpr u32  UART_LSR    = 0x05;
+constexpr u32  UART_FCR    = 0x02;
 
-// ─── State ────────────────────────────────────────────────────────────────────
-static volatile u16* vga_buf = (volatile u16*)VGA_BUFFER;
-static u32  cursor_col  = 0;
-static u32  cursor_row  = 0;
-static u8   text_color  = 0;    // Packed [bg(4)][fg(4)]
+/* LSR bit masks */
+constexpr u8   LSR_THRE    = (1 << 5);
 
-// ─── make_entry: pack character + attribute into a VGA cell ──────────────────
-static u16 make_entry(char c, u8 color) {
-    return (u16)(u8)c | ((u16)color << 8);
+static u32 cursor_col = 0;
+static u32 cursor_row = 0;
+static u8   fg_color   = VGA_COLOR_LIGHT_GREY;
+static u8   bg_color   = VGA_COLOR_BLACK;
+
+/* Terminal busy flag + background output buffer */
+static bool term_busy    = false;
+static char term_buf[4096];
+static u32  term_buf_len = 0;
+
+/* Write directly to THR — on QEMU the UART is always ready. */
+static void uart_putc(char c) {
+    volatile u8* uart = (volatile u8*)UART_BASE;
+    *(volatile u8*)(uart + UART_THR) = (u8)c;
 }
 
-// ─── update_hw_cursor: move the blinking hardware cursor ─────────────────────
-static void update_hw_cursor() {
-    u32 pos = cursor_row * VGA_WIDTH + cursor_col;
-    outb(VGA_CRTC_INDEX, CRTC_CURSOR_HI);
-    outb(VGA_CRTC_DATA,  (u8)((pos >> 8) & 0xFF));
-    outb(VGA_CRTC_INDEX, CRTC_CURSOR_LO);
-    outb(VGA_CRTC_DATA,  (u8)(pos & 0xFF));
-}
-
-// ─── scroll: move all lines up by one, blank the bottom row ──────────────────
-static void scroll() {
-    // Move rows 1..24 to rows 0..23
-    for (u32 row = 0; row < VGA_HEIGHT - 1; ++row)
-        for (u32 col = 0; col < VGA_WIDTH; ++col)
-            vga_buf[row * VGA_WIDTH + col] =
-                vga_buf[(row + 1) * VGA_WIDTH + col];
-
-    // Blank the last row
-    u16 blank = make_entry(' ', text_color);
-    for (u32 col = 0; col < VGA_WIDTH; ++col)
-        vga_buf[(VGA_HEIGHT - 1) * VGA_WIDTH + col] = blank;
-
-    // Move cursor up one row (it was on VGA_HEIGHT, now on VGA_HEIGHT-1)
-    if (cursor_row > 0) --cursor_row;
-}
-
-// ─── screen_init ──────────────────────────────────────────────────────────────
 void screen_init() {
-    // Default: light grey on black
-    text_color  = (VGA_COLOR_BLACK << 4) | VGA_COLOR_LIGHT_GREY;
-    cursor_col  = 0;
-    cursor_row  = 0;
+    volatile u8* uart = (volatile u8*)UART_BASE;
+
+    /* Enable FIFO (safe even if UART is already running) */
+    uart[UART_FCR] = 0x01;
+
+    fg_color  = VGA_COLOR_LIGHT_GREY;
+    bg_color  = VGA_COLOR_BLACK;
+
+    /* Try to find and init PCI display device for framebuffer output */
+    u8 fb_bus, fb_dev;
+    u32 fb_bar0;
+    if (pci_find_display(&fb_bus, &fb_dev, &fb_bar0) == 0) {
+        u32 cmd = pci_read32(fb_bus, fb_dev, 0, 0x04);
+        cmd |= 0x06;
+        pci_write32(fb_bus, fb_dev, 0, 0x04, cmd);
+        fb_init(fb_bar0);
+    }
+
     screen_clear();
 }
 
-// ─── screen_clear ─────────────────────────────────────────────────────────────
 void screen_clear() {
-    u16 blank = make_entry(' ', text_color);
-    for (u32 i = 0; i < VGA_WIDTH * VGA_HEIGHT; ++i)
-        vga_buf[i] = blank;
-    cursor_col = 0;
-    cursor_row = 0;
-    update_hw_cursor();
+    uart_putc(27); uart_putc('['); uart_putc('2'); uart_putc('J');
+    uart_putc(27); uart_putc('['); uart_putc('H');
+    fb_clear();
 }
 
-// ─── screen_set_color ─────────────────────────────────────────────────────────
-void screen_set_color(VgaColor fg, VgaColor bg) {
-    text_color = (u8)(((u8)bg << 4) | ((u8)fg & 0x0F));
-}
+/* VGA color index → ANSI color index (VGA order differs from ANSI) */
+static const u8 vga_to_ansi[8] = {0, 4, 2, 6, 1, 5, 3, 7};
 
-// ─── screen_putc ──────────────────────────────────────────────────────────────
-void screen_putc(char c) {
-    if (c == '\n') {
-        // Newline: move to start of next row
-        cursor_col = 0;
-        ++cursor_row;
-    } else if (c == '\r') {
-        cursor_col = 0;
-    } else if (c == '\b') {
-        // Backspace: move one cell left and blank it
-        if (cursor_col > 0) {
-            --cursor_col;
-            vga_buf[cursor_row * VGA_WIDTH + cursor_col] = make_entry(' ', text_color);
-        }
-    } else if (c == '\t') {
-        // Tab: advance to next 8-column boundary
-        cursor_col = (cursor_col + 8) & ~7u;
-        if (cursor_col >= VGA_WIDTH) {
-            cursor_col = 0;
-            ++cursor_row;
-        }
+static void ansi_fg(u8 vga_color) {
+    u8 idx = vga_to_ansi[vga_color & 7];
+    if (vga_color < 8) {
+        uart_putc('3');
     } else {
-        // Normal printable character
-        vga_buf[cursor_row * VGA_WIDTH + cursor_col] = make_entry(c, text_color);
-        ++cursor_col;
-        if (cursor_col >= VGA_WIDTH) {
+        uart_putc('9');
+    }
+    uart_putc('0' + idx);
+}
+
+static void ansi_bg(u8 vga_color) {
+    u8 idx = vga_to_ansi[vga_color & 7];
+    if (vga_color < 8) {
+        uart_putc('4');
+        uart_putc('0' + idx);
+    } else {
+        uart_putc('1');
+        uart_putc('0');
+        uart_putc('0' + idx);
+    }
+}
+
+void screen_set_color(VgaColor fg, VgaColor bg) {
+    fg_color = (u8)fg;
+    bg_color = (u8)bg;
+
+    uart_putc(27); uart_putc('['); uart_putc('0'); uart_putc(';');
+    ansi_fg((u8)fg);
+    uart_putc(';');
+    ansi_bg((u8)bg);
+    uart_putc('m');
+}
+
+void screen_putc(char c) {
+    if (c == '\b') {
+        uart_putc(8);
+        uart_putc(' ');
+        uart_putc(8);
+        if (cursor_col > 0) --cursor_col;
+    } else {
+        uart_putc(c);
+        if (c == '\n') {
             cursor_col = 0;
             ++cursor_row;
+        } else {
+            ++cursor_col;
+            if (cursor_col >= 80) {
+                cursor_col = 0;
+                ++cursor_row;
+            }
         }
     }
-
-    // Scroll if we've gone past the last row
-    if (cursor_row >= VGA_HEIGHT)
-        scroll();
-
-    update_hw_cursor();
+    fb_putc(c);
 }
 
-// ─── screen_puts ──────────────────────────────────────────────────────────────
 void screen_puts(const char* s) {
     while (*s) screen_putc(*s++);
+}
+
+/* ─── Terminal discipline ─────────────────────────────────────────────── */
+
+void term_set_busy(bool busy) {
+    term_busy = busy;
+}
+
+static void term_write_raw(const char* s, u32 len) {
+    volatile u8* uart = (volatile u8*)UART_BASE;
+    for (u32 i = 0; i < len; ++i)
+        *(volatile u8*)(uart + UART_THR) = (u8)s[i];
+}
+
+void term_flush() {
+    if (term_buf_len == 0) return;
+    term_write_raw(term_buf, term_buf_len);
+    term_buf_len = 0;
+}
+
+void bg_putc(char c) {
+    if (!term_busy) {
+        uart_putc(c);
+        return;
+    }
+    if (term_buf_len < sizeof(term_buf) - 1)
+        term_buf[term_buf_len++] = c;
+}
+
+void bg_puts(const char* s) {
+    while (*s) bg_putc(*s++);
 }

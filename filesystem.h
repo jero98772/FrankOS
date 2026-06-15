@@ -27,3 +27,7 @@ int fs_mkdir(const char* path);
 
 // List the contents of directory `path` to the screen.
 void fs_list(const char* path);
+
+// Change the current working directory.
+// Returns 0 on success, -1 if the path does not exist or is not a directory.
+int fs_setcwd(const char* path);

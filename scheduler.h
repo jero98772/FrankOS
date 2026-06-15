@@ -29,3 +29,17 @@ void scheduler_list_processes();
 
 // Return a pointer to the currently running PCB (may be nullptr at very early boot)
 PCB* scheduler_current();
+
+// Register the shell/main-loop context so the scheduler can switch back to it.
+void scheduler_register_shell(CpuContext* ctx);
+
+// Put the current process to sleep for `ticks` timer ticks (BLOCKED state).
+// The process is automatically woken up and set to READY when the time expires.
+void scheduler_sleep(u32 ticks);
+
+// Set a process's priority by PID (0=lowest, 255=highest). Returns false if not found.
+bool scheduler_set_priority(u32 pid, u32 priority);
+
+// Called from the timer IRQ handler — decrements sleep_ticks for BLOCKED processes,
+// waking those whose sleep has expired.
+void scheduler_timer_tick();

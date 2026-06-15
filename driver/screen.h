@@ -43,3 +43,23 @@ void screen_clear();
 
 // Set the foreground and background color for subsequent output
 void screen_set_color(VgaColor fg, VgaColor bg);
+
+// ─── Terminal discipline for background-vs-foreground output ────────────
+// When the shell is accepting keyboard input (term_busy = true), background
+// process output via bg_putc/bg_puts is buffered instead of printed directly,
+// so it doesn't garble the command line the user is typing.
+// The shell calls term_set_busy(true) after printing the prompt,
+// term_set_busy(false) when Enter is pressed, and term_flush() before
+// printing the next prompt to drain any buffered background output.
+
+// Write a character from a background process (may be buffered)
+void bg_putc(char c);
+
+// Write a string from a background process (may be buffered)
+void bg_puts(const char* s);
+
+// Flush any buffered output to the UART immediately
+void term_flush();
+
+// Set the terminal busy flag (true = background output is buffered)
+void term_set_busy(bool busy);
