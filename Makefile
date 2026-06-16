@@ -1,9 +1,10 @@
-CROSS   := riscv64-unknown-elf
-CC      := $(CROSS)-gcc
-CXX     := $(CROSS)-g++
-LD      := $(CROSS)-ld
-AS      := $(CROSS)-as
-QEMU    := qemu-system-riscv32
+CROSS    := riscv64-unknown-elf
+CC       := $(CROSS)-gcc
+CXX      := $(CROSS)-g++
+LD       := $(CROSS)-ld
+AS       := $(CROSS)-as
+QEMU     := qemu-system-riscv32
+LIBGCC   := $(shell $(CROSS)-gcc -march=rv32im_zicsr -mabi=ilp32 -print-libgcc-file-name)
 
 CFLAGS  := -march=rv32im_zicsr -mabi=ilp32 -ffreestanding -fno-exceptions -fno-rtti \
            -fno-stack-protector -nostdlib -mno-relax -msmall-data-limit=0 \
@@ -27,7 +28,8 @@ CPP_SRCS := kernel.cpp      \
             driver/keyboard.cpp \
             driver/framebuffer.cpp \
             driver/block.cpp \
-            driver/fat32.cpp
+            driver/fat32.cpp \
+            services/python/py_service.cpp
 
 BUILD_DIR := build
 
@@ -47,7 +49,7 @@ all: $(KERNEL)
 
 $(KERNEL): $(OBJS) linker.ld
 	@echo "[LD]  $@"
-	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(LIBGCC)
 
 $(BUILD_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
@@ -61,10 +63,16 @@ $(BUILD_DIR)/%.o: %.S
 
 DISK := disk.img
 
+DISK_FILES := services/python/example1.py services/python/example2.py
+
 $(DISK):
 	@echo "[DISK] Creating $(DISK)..."
 	qemu-img create -f raw $(DISK) 64M > /dev/null 2>&1
 	mkfs.fat -F 32 $(DISK) > /dev/null 2>&1
+	@echo "[DISK] Copying example files..."
+	for f in $(DISK_FILES); do \
+		mcopy -i $(DISK) $$f ::/ 2>/dev/null || echo "  (mtools not available, skipping $$f)"; \
+	done
 
 run: $(KERNEL) $(DISK)
 	@echo "Starting QEMU (RISC-V)... Ctrl+A X to quit"

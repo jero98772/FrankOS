@@ -6,6 +6,7 @@
 #include "filesystem.h"
 #include "driver/screen.h"
 #include "driver/keyboard.h"
+#include "services/python/py_service.h"
 
 [[noreturn]] void kernel_panic(const char* message) {
     csr_clear_bits(0x304, 0x8);
@@ -58,6 +59,8 @@ static void cmd_help() {
     screen_puts("  mkdir <d>      — create a directory\n");
     screen_puts("  poweroff       — shut down the system\n");
     screen_puts("  tick           — show interrupt tick counter\n");
+    screen_puts("  python <file>  — run a .py file\n");
+    screen_puts("  pyrepl         — start Python REPL\n");
 }
 
 static void cmd_clear() {
@@ -171,6 +174,18 @@ static void cmd_tick() {
     screen_puts("Tick count: "); screen_puts(itoa(g_tick_count, buf)); screen_putc('\n');
 }
 
+static void cmd_python(const char* file) {
+    if (!file || file[0] == 0) {
+        screen_puts("Usage: python <file.py>\n");
+        return;
+    }
+    py_service_run_file(file);
+}
+
+static void cmd_pyrepl() {
+    py_service_repl();
+}
+
 // ─── Simple text editor ──────────────────────────────────────────────────────
 #define EDIT_BUF_SIZE 4096
 static char edit_buf[EDIT_BUF_SIZE + 1];
@@ -250,6 +265,10 @@ static char input_buf[128];
 static int  input_len = 0;
 
 static void shell_handle_char(char c) {
+    if (py_service_is_active()) {
+        py_service_keyboard_handler(c);
+        return;
+    }
     if (editor_active) {
         editor_handle_char(c);
         return;
@@ -298,11 +317,18 @@ static void shell_handle_char(char c) {
                                 && input_buf[2]=='l' && input_buf[3]=='l'
                                 && input_buf[4]==' ')
             cmd_kill(input_buf + 5);
+        else if (input_len > 7 && input_buf[0]=='p' && input_buf[1]=='y'
+                                && input_buf[2]=='t' && input_buf[3]=='h'
+                                && input_buf[4]=='o' && input_buf[5]=='n'
+                                && input_buf[6]==' ')
+            cmd_python(input_buf + 7);
+        else if (streq(cmd, "pyrepl"))
+            cmd_pyrepl();
         else if (input_len > 0)
             screen_puts("Unknown command. Type 'help'.\n");
 
         input_len = 0;
-        if (!editor_active) {
+        if (!editor_active && !py_service_is_active()) {
             term_flush();
             screen_puts("myos> ");
             term_set_busy(true);
@@ -317,6 +343,10 @@ static void shell_handle_char(char c) {
         screen_putc(c);
     }
 }
+
+// C++ ABI support for freestanding environment
+extern "C" int __cxa_atexit(void (*)(void*), void*, void*) { return 0; }
+void* __dso_handle = (void*)&__dso_handle;
 
 extern "C" void kernel_main() {
     screen_init();
@@ -349,6 +379,10 @@ extern "C" void kernel_main() {
 
     screen_puts("[INIT] /proc filesystem... ");
     proc_init();
+    screen_puts("OK\n");
+
+    screen_puts("[INIT] Python service... ");
+    py_service_init();
     screen_puts("OK\n");
 
     /* Enable machine interrupts globally */

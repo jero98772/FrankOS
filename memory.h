@@ -24,3 +24,11 @@ void kfree(void* ptr);
 
 // Return current heap statistics.
 HeapStats memory_stats();
+
+// C++ global operator new/delete using kmalloc/kfree
+void* operator new(size_t size);
+void* operator new[](size_t size);
+void operator delete(void* ptr);
+void operator delete[](void* ptr);
+void operator delete(void* ptr, size_t);
+void operator delete[](void* ptr, size_t);

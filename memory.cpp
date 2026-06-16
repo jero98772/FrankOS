@@ -141,6 +141,14 @@ void kfree(void* ptr) {
     coalesce(blk);              // Merge adjacent free blocks
 }
 
+// ─── C++ global operator new/delete (using kmalloc/kfree) ───────────────
+void* operator new(size_t size) { return kmalloc(size); }
+void* operator new[](size_t size) { return kmalloc(size); }
+void operator delete(void* ptr) { kfree(ptr); }
+void operator delete[](void* ptr) { kfree(ptr); }
+void operator delete(void* ptr, size_t) { kfree(ptr); }
+void operator delete[](void* ptr, size_t) { kfree(ptr); }
+
 // ─── memory_stats ─────────────────────────────────────────────────────────────
 HeapStats memory_stats() {
     HeapStats s{};
