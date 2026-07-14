@@ -8,23 +8,31 @@ bootloader → memory manager → interrupts → keyboard driver → scheduler �
 ## Project layout
 
 ```
-myos/
-├── boot.asm          Assembly bootloader (disk-boot path)
-├── multiboot.asm     Multiboot header + entry point (QEMU -kernel path)
-├── linker.ld         Linker script: places kernel at 1 MB physical
+FrankOS/
+├── arch/
+│   └── linker.ld          Linker script (RISC-V, 0x80000000)
+├── boot/
+│   └── start.S            RISC-V boot entry, trap handler, context switch
+├── kernel/
+│   ├── kernel.h/cpp       Shared types, kernel_main(), shell
+│   ├── memory.h/cpp       First-fit free-list heap allocator
+│   ├── interrupt.h/cpp    CLINT timer + software interrupt handling
+│   ├── scheduler.h/cpp    Round-robin preemptive scheduler
+│   ├── process.h/cpp      PCB creation, context setup, process_exit
+│   ├── filesystem.h/cpp   In-memory filesystem abstraction
+│   └── pci.h/cpp          PCI ECAM config space access
+├── drivers/
+│   ├── screen.h/cpp       UART (NS16550A) + ANSI terminal driver
+│   ├── keyboard.h/cpp     UART-based keyboard input
+│   ├── framebuffer.h/cpp  PCI framebuffer (640×480×32)
+│   ├── font.h             8×8 pixel font bitmap
+│   ├── block.h/cpp        VirtIO block device driver
+│   └── fat32.h/cpp        FAT32 filesystem driver
+├── build/                 Build artifacts
 ├── Makefile
-│
-├── kernel.h          Shared types, constants, port I/O helpers
-├── kernel.cpp        kernel_main(), panic(), interactive shell
-├── memory.h / .cpp   First-fit free-list heap allocator
-├── interrupt.h / .cpp IDT, 8259 PIC remapping, IRQ dispatch
-├── scheduler.h / .cpp Round-robin preemptive scheduler
-├── process.h / .cpp  PCB creation, context setup, process_exit
-├── filesystem.h/.cpp  In-memory inode filesystem
-│
-└── driver/
-    ├── screen.h / .cpp  VGA 80×25 text-mode driver
-    └── keyboard.h / .cpp PS/2 keyboard driver (US QWERTY)
+├── CLAUDE.md
+├── LICENSE
+└── README.md
 ```
 
 ---

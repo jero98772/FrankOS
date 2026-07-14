@@ -5,28 +5,30 @@ LD      := $(CROSS)-ld
 AS      := $(CROSS)-as
 QEMU    := qemu-system-riscv32
 
+KERNEL_DIRS := core memory interrupt scheduler process filesystem pci
 CFLAGS  := -march=rv32im_zicsr -mabi=ilp32 -ffreestanding -fno-exceptions -fno-rtti \
            -fno-stack-protector -nostdlib -mno-relax -msmall-data-limit=0 \
-           -Wall -Wextra -Wno-unused-parameter -O2 -g -I.
+           -Wall -Wextra -Wno-unused-parameter -O2 -g \
+           $(addprefix -Ikernel/, $(KERNEL_DIRS)) -Idrivers
 
 CXXFLAGS := $(CFLAGS) -std=c++17
 
-LDFLAGS := -m elf32lriscv -T linker.ld --nostdlib --no-relax
+LDFLAGS := -m elf32lriscv -T arch/linker.ld --nostdlib --no-relax
 
-ASM_SRCS := start.S
+ASM_SRCS := boot/start.S
 
-CPP_SRCS := kernel.cpp      \
-            memory.cpp       \
-            interrupt.cpp    \
-            scheduler.cpp    \
-            process.cpp      \
-            filesystem.cpp   \
-            pci.cpp          \
-            driver/screen.cpp \
-            driver/keyboard.cpp \
-            driver/framebuffer.cpp \
-            driver/block.cpp \
-            driver/fat32.cpp
+CPP_SRCS := kernel/core/kernel.cpp      \
+            kernel/memory/memory.cpp       \
+            kernel/interrupt/interrupt.cpp    \
+            kernel/scheduler/scheduler.cpp    \
+            kernel/process/process.cpp      \
+            kernel/filesystem/filesystem.cpp   \
+            kernel/pci/pci.cpp          \
+            drivers/screen.cpp \
+            drivers/keyboard.cpp \
+            drivers/framebuffer.cpp \
+            drivers/block.cpp \
+            drivers/fat32.cpp
 
 BUILD_DIR := build
 
@@ -44,7 +46,7 @@ all: $(KERNEL)
 	@echo "Run with:  make run       (serial console)"
 	@echo "           make run-gui   (graphical window)"
 
-$(KERNEL): $(OBJS) linker.ld
+$(KERNEL): $(OBJS) arch/linker.ld
 	@echo "[LD]  $@"
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
 

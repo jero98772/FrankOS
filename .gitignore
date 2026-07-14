@@ -1,0 +1,7 @@
+build/
+myos.bin
+myos_backup.bin
+disk.img
+fs.bin
+*.o
+*.bin

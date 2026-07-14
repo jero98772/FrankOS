@@ -1,0 +1,26 @@
+{
+  "name": "FrankOS",
+  "description": "RISC-V educational operating system",
+  "version": "1.0",
+  "agent_config": {
+    "code_edit_mode": "edit",
+    "max_turns": 50,
+    "allowed_tools": [
+      "bash",
+      "read",
+      "write",
+      "edit",
+      "glob",
+      "grep",
+      "task",
+      "websearch"
+    ]
+  },
+  "rules": [
+    "Read the relevant CLAUDE.md files before making changes to any component",
+    "Run `make clean && make` after any C++/assembly changes to verify the build",
+    "Follow existing naming conventions (u8/u16/u32/u64 types, #pragma once)",
+    "Keep the freestanding C++17 constraint - no exceptions, no RTTI, no libstdc++"
+  ],
+  "skill_dirs": [".claude/skills"]
+}
